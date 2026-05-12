@@ -186,6 +186,21 @@ describe("LimitModel", () => {
       }
     });
 
+    test("stores per-limit cleanup interval", async ({ makeAgent }) => {
+      const agent = await makeAgent({ name: "Test Agent" });
+
+      const limit = await LimitModel.create({
+        entityType: "agent",
+        entityId: agent.id,
+        limitType: "token_cost",
+        limitValue: 1000000,
+        model: ["gpt-4o"],
+        cleanupInterval: "12h",
+      });
+
+      expect(limit.cleanupInterval).toBe("12h");
+    });
+
     test("can create a token_cost limit with null model (all models)", async ({
       makeAgent,
     }) => {
@@ -2437,6 +2452,61 @@ describe("checkLimitsBeforeRequest cleanup integration", () => {
     const recentUsage = await LimitModel.getRawModelUsage(recentLimit.id);
     expect(recentUsage[0].currentUsageTokensIn).toBe(300);
     expect(recentUsage[0].currentUsageTokensOut).toBe(300);
+  });
+
+  test("cleanup uses each limit's own cleanup interval", async ({
+    makeAgent,
+  }) => {
+    const agent = await makeAgent({ name: "Test Agent" });
+
+    const hourlyLimit = await LimitModel.create({
+      entityType: "agent",
+      entityId: agent.id,
+      limitType: "token_cost",
+      limitValue: 1000000,
+      model: ["gpt-4o"],
+      cleanupInterval: "1h",
+    });
+    const monthlyLimit = await LimitModel.create({
+      entityType: "agent",
+      entityId: agent.id,
+      limitType: "token_cost",
+      limitValue: 1000000,
+      model: ["claude-3-5-sonnet-20241022"],
+      cleanupInterval: "1m",
+    });
+
+    await LimitModel.updateTokenLimitUsage(
+      "agent",
+      agent.id,
+      "gpt-4o",
+      500,
+      500,
+    );
+    await LimitModel.updateTokenLimitUsage(
+      "agent",
+      agent.id,
+      "claude-3-5-sonnet-20241022",
+      300,
+      300,
+    );
+
+    const twoHoursAgo = new Date();
+    twoHoursAgo.setHours(twoHoursAgo.getHours() - 2);
+    await LimitModel.patch(hourlyLimit.id, { lastCleanup: twoHoursAgo });
+    await LimitModel.patch(monthlyLimit.id, { lastCleanup: twoHoursAgo });
+
+    await LimitModel.cleanupLimitsIfNeeded({
+      entities: { agent: agent.id },
+    });
+
+    const hourlyUsage = await LimitModel.getRawModelUsage(hourlyLimit.id);
+    expect(hourlyUsage[0].currentUsageTokensIn).toBe(0);
+    expect(hourlyUsage[0].currentUsageTokensOut).toBe(0);
+
+    const monthlyUsage = await LimitModel.getRawModelUsage(monthlyLimit.id);
+    expect(monthlyUsage[0].currentUsageTokensIn).toBe(300);
+    expect(monthlyUsage[0].currentUsageTokensOut).toBe(300);
   });
 
   test("all 5 entity types present with virtual_key + user + agent + team + organization", async ({

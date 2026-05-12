@@ -41,6 +41,11 @@ import {
   UpdateSecuritySettingsSchema,
 } from "@/types";
 
+const LLM_SETTINGS_DEFAULT_USER_LIMIT_KEYS = [
+  "defaultUserLimitValue",
+  "defaultUserLimitCleanupInterval",
+] as const;
+
 const organizationRoutes: FastifyPluginAsyncZod = async (fastify) => {
   fastify.get(
     "/api/organization",
@@ -145,7 +150,39 @@ const organizationRoutes: FastifyPluginAsyncZod = async (fastify) => {
       },
     },
     async ({ organizationId, body }, reply) => {
-      const organization = await OrganizationModel.patch(organizationId, body);
+      const defaultUserLimitValue = body.defaultUserLimitValue;
+      const defaultUserLimitCleanupInterval =
+        body.defaultUserLimitCleanupInterval;
+      const settings = { ...body };
+      for (const key of LLM_SETTINGS_DEFAULT_USER_LIMIT_KEYS) {
+        delete settings[key];
+      }
+
+      let organization =
+        Object.keys(settings).length > 0
+          ? await OrganizationModel.patch(organizationId, settings)
+          : await OrganizationModel.getById(organizationId);
+
+      if (
+        defaultUserLimitValue !== undefined ||
+        defaultUserLimitCleanupInterval !== undefined
+      ) {
+        organization = await OrganizationModel.updateDefaultUserLimit(
+          organizationId,
+          {
+            limitValue:
+              defaultUserLimitValue !== undefined
+                ? defaultUserLimitValue
+                : (organization?.defaultUserLimitValue ?? null),
+            cleanupInterval:
+              defaultUserLimitCleanupInterval !== undefined
+                ? defaultUserLimitCleanupInterval
+                : (organization?.defaultUserLimitCleanupInterval ??
+                  organization?.limitCleanupInterval ??
+                  "1h"),
+          },
+        );
+      }
 
       if (!organization) {
         throw new ApiError(404, "Organization not found");

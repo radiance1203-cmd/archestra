@@ -1,4 +1,5 @@
 import {
+  boolean,
   index,
   integer,
   jsonb,
@@ -8,7 +9,7 @@ import {
   uuid,
   varchar,
 } from "drizzle-orm/pg-core";
-import type { LimitEntityType, LimitType } from "@/types";
+import type { LimitCleanupInterval, LimitEntityType, LimitType } from "@/types";
 
 const limitsTable = pgTable(
   "limits",
@@ -27,6 +28,13 @@ const limitsTable = pgTable(
     // 3. Validation: Check if incoming interaction's model is within limit scope
     model: jsonb("model").$type<string[] | null>(),
     lastCleanup: timestamp("last_cleanup", { mode: "date" }),
+    cleanupInterval: varchar("cleanup_interval")
+      .$type<LimitCleanupInterval>()
+      .notNull()
+      .default("1h"),
+    managedByDefaultUserLimit: boolean("managed_by_default_user_limit")
+      .notNull()
+      .default(false),
     createdAt: timestamp("created_at", { mode: "date" }).notNull().defaultNow(),
     updatedAt: timestamp("updated_at", { mode: "date" })
       .notNull()

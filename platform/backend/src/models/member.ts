@@ -31,6 +31,34 @@ class MemberModel {
       { userId, organizationId, memberId: result[0]?.id },
       "MemberModel.create: completed",
     );
+    const [organization] = await db
+      .select({
+        defaultUserLimitValue: schema.organizationsTable.defaultUserLimitValue,
+        defaultUserLimitCleanupInterval:
+          schema.organizationsTable.defaultUserLimitCleanupInterval,
+        limitCleanupInterval: schema.organizationsTable.limitCleanupInterval,
+      })
+      .from(schema.organizationsTable)
+      .where(eq(schema.organizationsTable.id, organizationId))
+      .limit(1);
+
+    if (
+      organization?.defaultUserLimitValue !== null &&
+      organization?.defaultUserLimitValue !== undefined
+    ) {
+      await db.insert(schema.limitsTable).values({
+        entityType: "user",
+        entityId: userId,
+        limitType: "token_cost",
+        limitValue: organization.defaultUserLimitValue,
+        model: null,
+        cleanupInterval:
+          organization.defaultUserLimitCleanupInterval ??
+          organization.limitCleanupInterval ??
+          "1h",
+        managedByDefaultUserLimit: true,
+      });
+    }
     return result;
   }
 

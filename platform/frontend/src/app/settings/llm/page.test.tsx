@@ -2,7 +2,8 @@
 
 import { DocsPage, getDocsUrl } from "@shared";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 let mockOrganization: Record<string, unknown> | null = null;
@@ -12,6 +13,7 @@ let mockTeams: Array<{
   description: string | null;
   convertToolResultsToToon: boolean;
 }> = [];
+const mockUpdateLlmSettings = vi.fn();
 
 vi.mock("@/lib/organization.query", () => ({
   useOrganization: () => ({
@@ -19,7 +21,7 @@ vi.mock("@/lib/organization.query", () => ({
     isPending: false,
   }),
   useUpdateLlmSettings: () => ({
-    mutateAsync: vi.fn(),
+    mutateAsync: mockUpdateLlmSettings,
     isPending: false,
   }),
 }));
@@ -56,8 +58,11 @@ beforeEach(() => {
     compressionScope: "organization",
     convertToolResultsToToon: true,
     limitCleanupInterval: "1h",
+    defaultUserLimitValue: null,
+    defaultUserLimitCleanupInterval: "1h",
   };
   mockTeams = [];
+  mockUpdateLlmSettings.mockResolvedValue({});
 });
 
 describe("LlmSettingsPage", () => {
@@ -74,5 +79,20 @@ describe("LlmSettingsPage", () => {
     );
     expect(link).toHaveAttribute("target", "_blank");
     expect(link).toHaveAttribute("rel", "noopener noreferrer");
+  });
+
+  it("saves the organization default user limit settings", async () => {
+    const user = userEvent.setup();
+    renderPage();
+
+    await user.type(screen.getByLabelText(/default user limit/i), "50");
+    await user.click(screen.getByRole("button", { name: /^save$/i }));
+
+    await waitFor(() => {
+      expect(mockUpdateLlmSettings).toHaveBeenCalledWith({
+        defaultUserLimitValue: 50,
+        defaultUserLimitCleanupInterval: "1h",
+      });
+    });
   });
 });

@@ -84,6 +84,7 @@ type LimitFormState = {
   entityType: LimitFormEntityType;
   entityId: string;
   limitValue: string;
+  cleanupInterval: LimitCleanupInterval;
   models: string[];
   isAllModels: boolean;
 };
@@ -92,6 +93,7 @@ const DEFAULT_FORM_STATE: LimitFormState = {
   entityType: "organization",
   entityId: "",
   limitValue: "",
+  cleanupInterval: "1h",
   models: [],
   isAllModels: true,
 };
@@ -193,6 +195,8 @@ export default function LimitsPage() {
   const [isDialogOpen, setIsDialogOpen] = useState(false);
   const [formState, setFormState] =
     useState<LimitFormState>(DEFAULT_FORM_STATE);
+  const defaultCleanupInterval =
+    (organization?.limitCleanupInterval as LimitCleanupInterval) ?? "1h";
 
   const llmLimits = useMemo(
     () => limits.filter((limit) => limit.limitType === "token_cost"),
@@ -213,9 +217,12 @@ export default function LimitsPage() {
 
   const handleCreateOpen = useCallback(() => {
     setEditingLimit(null);
-    setFormState(DEFAULT_FORM_STATE);
+    setFormState({
+      ...DEFAULT_FORM_STATE,
+      cleanupInterval: defaultCleanupInterval,
+    });
     setIsDialogOpen(true);
-  }, []);
+  }, [defaultCleanupInterval]);
 
   useEffect(() => {
     setActionButton(
@@ -252,12 +259,13 @@ export default function LimitsPage() {
         entityType,
         entityId: limit.entityType === "organization" ? "" : limit.entityId,
         limitValue: String(limit.limitValue),
+        cleanupInterval: limit.cleanupInterval ?? defaultCleanupInterval,
         models: isAllModels ? [] : models,
         isAllModels,
       });
       setIsDialogOpen(true);
     },
-    [llmProxies],
+    [defaultCleanupInterval, llmProxies],
   );
 
   const getEntityLabel = useCallback(
@@ -488,6 +496,21 @@ export default function LimitsPage() {
         },
       },
       {
+        accessorKey: "cleanupInterval",
+        header: "Cleanup",
+        size: 140,
+        minSize: 120,
+        cell: ({ row }) => (
+          <span className="text-sm">
+            {
+              CLEANUP_INTERVAL_LABELS[
+                row.original.cleanupInterval ?? defaultCleanupInterval
+              ]
+            }
+          </span>
+        ),
+      },
+      {
         accessorKey: "usage",
         header: "Usage",
         size: 200,
@@ -537,17 +560,20 @@ export default function LimitsPage() {
         ),
       },
     ],
-    [getEntityIcon, getEntityLabel, getUsageStatus, handleEditOpen],
+    [
+      defaultCleanupInterval,
+      getEntityIcon,
+      getEntityLabel,
+      getUsageStatus,
+      handleEditOpen,
+    ],
   );
 
   const hasActiveFilters =
     statusFilter !== "all" ||
     appliedToFilter !== "all" ||
     modelFilter !== "all";
-  const cleanupIntervalLabel =
-    CLEANUP_INTERVAL_LABELS[
-      (organization?.limitCleanupInterval as LimitCleanupInterval) ?? "1h"
-    ];
+  const cleanupIntervalLabel = CLEANUP_INTERVAL_LABELS[defaultCleanupInterval];
 
   async function handleSubmit() {
     const entityType =
@@ -560,6 +586,7 @@ export default function LimitsPage() {
           : formState.entityId,
       limitType: "token_cost" as const,
       limitValue: Number(formState.limitValue),
+      cleanupInterval: formState.cleanupInterval,
       model: formState.isAllModels ? null : formState.models,
     };
 
@@ -597,9 +624,7 @@ export default function LimitsPage() {
       <Alert variant="info">
         <CircleHelp />
         <AlertDescription className="sm:flex sm:flex-wrap sm:items-center sm:gap-1">
-          <span>
-            Expired or exceeded limits reset on the current cleanup schedule:
-          </span>
+          <span>New limits use the default cleanup interval:</span>
           <span className="font-medium text-foreground">
             {cleanupIntervalLabel}
           </span>
@@ -854,6 +879,32 @@ export default function LimitsPage() {
                 placeholder="1,000"
                 inputMode="numeric"
               />
+            </div>
+
+            <div className="space-y-2">
+              <Label>Cleanup interval</Label>
+              <Select
+                value={formState.cleanupInterval}
+                onValueChange={(value: LimitCleanupInterval) =>
+                  setFormState((current) => ({
+                    ...current,
+                    cleanupInterval: value,
+                  }))
+                }
+              >
+                <SelectTrigger>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {Object.entries(CLEANUP_INTERVAL_LABELS).map(
+                    ([value, label]) => (
+                      <SelectItem key={value} value={value}>
+                        {label}
+                      </SelectItem>
+                    ),
+                  )}
+                </SelectContent>
+              </Select>
             </div>
           </DialogBody>
           <DialogStickyFooter className="mt-0">

@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import LimitsPage, { getLimitModels } from "./page";
 
@@ -307,11 +307,14 @@ describe("LimitsPage", () => {
     render(<LimitsPage />);
 
     expect(
-      screen.getByText(
-        /expired or exceeded limits reset on the current cleanup schedule/i,
-      ),
+      screen.getByText(/new limits use the default cleanup interval/i),
     ).toBeInTheDocument();
-    expect(screen.getByText("Every month")).toBeInTheDocument();
+    expect(
+      within(
+        screen.getByText(/new limits use the default cleanup interval/i)
+          .parentElement as HTMLElement,
+      ).getByText("Every month"),
+    ).toBeInTheDocument();
 
     expect(
       screen.getByRole("link", { name: /change it in llm settings/i }),
@@ -348,6 +351,35 @@ describe("LimitsPage", () => {
     render(<LimitsPage />);
     const modelsBadge = screen.getByTestId("limits-table-models-badge");
     expect(modelsBadge).toHaveTextContent("All models");
+  });
+
+  it("shows each limit cleanup interval in the table", () => {
+    mockUseLimits.mockReturnValue({
+      data: [
+        {
+          id: "limit-1",
+          entityType: "organization",
+          entityId: "org-1",
+          limitType: "token_cost",
+          limitValue: 1000,
+          model: null,
+          cleanupInterval: "24h",
+          managedByDefaultUserLimit: false,
+          mcpServerName: null,
+          toolName: null,
+          lastCleanup: null,
+          createdAt: "2026-01-01",
+          updatedAt: "2026-01-01",
+          modelUsage: [],
+        },
+      ],
+      isPending: false,
+    });
+
+    render(<LimitsPage />);
+
+    const row = screen.getByTestId("data-table-row-limit-1");
+    expect(row).toHaveTextContent("Every 24 hours");
   });
 
   it("shows multiple model badges for limits with multiple models", () => {

@@ -1,9 +1,13 @@
 import { DEFAULT_THEME_ID, type OrganizationCustomFont } from "@shared";
-import { eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import { CacheKey, cacheManager } from "@/cache-manager";
 import db, { schema } from "@/database";
 import logger from "@/logging";
-import type { AppearanceSettings, Organization } from "@/types";
+import type {
+  AppearanceSettings,
+  Organization,
+  OrganizationLimitCleanupInterval,
+} from "@/types";
 
 class OrganizationModel {
   /**
@@ -88,6 +92,33 @@ class OrganizationModel {
     );
     await cacheManager.delete(getOrganizationSettingsCacheKey(id));
     return updatedOrganization || null;
+  }
+
+  static async updateDefaultUserLimit(
+    id: string,
+    data: {
+      limitValue: number | null;
+      cleanupInterval?: OrganizationLimitCleanupInterval;
+    },
+  ): Promise<Organization | null> {
+    const organization = await OrganizationModel.patch(id, {
+      defaultUserLimitValue: data.limitValue,
+      defaultUserLimitCleanupInterval: data.cleanupInterval ?? "1h",
+    });
+
+    if (!organization) {
+      return null;
+    }
+
+    await OrganizationModel.syncDefaultUserLimits(id, {
+      limitValue: organization.defaultUserLimitValue,
+      cleanupInterval:
+        organization.defaultUserLimitCleanupInterval ??
+        organization.limitCleanupInterval ??
+        "1h",
+    });
+
+    return organization;
   }
 
   /**
@@ -185,8 +216,100 @@ class OrganizationModel {
 
     return organization;
   }
+
+  static async syncDefaultUserLimits(
+    organizationId: string,
+    defaultLimit: {
+      limitValue: number | null;
+      cleanupInterval: Exclude<OrganizationLimitCleanupInterval, null>;
+    },
+  ): Promise<void> {
+    if (defaultLimit.limitValue === null) {
+      await db
+        .delete(schema.limitsTable)
+        .where(
+          and(
+            eq(schema.limitsTable.entityType, "user"),
+            eq(schema.limitsTable.managedByDefaultUserLimit, true),
+            buildOrganizationMemberLimitCondition(organizationId),
+          ),
+        );
+      return;
+    }
+
+    const members = await db
+      .select({ userId: schema.membersTable.userId })
+      .from(schema.membersTable)
+      .where(eq(schema.membersTable.organizationId, organizationId));
+
+    if (members.length === 0) {
+      return;
+    }
+
+    const existingManagedLimits = await db
+      .select({
+        entityId: schema.limitsTable.entityId,
+      })
+      .from(schema.limitsTable)
+      .where(
+        and(
+          eq(schema.limitsTable.entityType, "user"),
+          eq(schema.limitsTable.managedByDefaultUserLimit, true),
+          buildOrganizationMemberLimitCondition(organizationId),
+        ),
+      );
+
+    if (existingManagedLimits.length > 0) {
+      await db
+        .update(schema.limitsTable)
+        .set({
+          limitType: "token_cost",
+          limitValue: defaultLimit.limitValue,
+          model: null,
+          cleanupInterval: defaultLimit.cleanupInterval,
+        })
+        .where(
+          and(
+            eq(schema.limitsTable.entityType, "user"),
+            eq(schema.limitsTable.managedByDefaultUserLimit, true),
+            buildOrganizationMemberLimitCondition(organizationId),
+          ),
+        );
+    }
+
+    const existingManagedUserIds = new Set(
+      existingManagedLimits.map((limit) => limit.entityId),
+    );
+    const membersMissingManagedLimit = members.filter(
+      (member) => !existingManagedUserIds.has(member.userId),
+    );
+
+    if (membersMissingManagedLimit.length === 0) {
+      return;
+    }
+
+    await db.insert(schema.limitsTable).values(
+      membersMissingManagedLimit.map((member) => ({
+        entityType: "user" as const,
+        entityId: member.userId,
+        limitType: "token_cost" as const,
+        limitValue: defaultLimit.limitValue as number,
+        model: null,
+        cleanupInterval: defaultLimit.cleanupInterval,
+        managedByDefaultUserLimit: true,
+      })),
+    );
+  }
 }
 export default OrganizationModel;
+
+function buildOrganizationMemberLimitCondition(organizationId: string) {
+  return sql`EXISTS (
+    SELECT 1 FROM ${schema.membersTable}
+    WHERE ${schema.membersTable.userId} = ${schema.limitsTable.entityId}
+      AND ${schema.membersTable.organizationId} = ${organizationId}
+  )`;
+}
 
 function getOrganizationSettingsCacheKey(organizationId: string) {
   return `${CacheKey.OrganizationSettings}-${organizationId}` as const;

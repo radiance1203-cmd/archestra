@@ -4,9 +4,9 @@ import logger from "@/logging";
 import type {
   CreateLimit,
   Limit,
+  LimitCleanupInterval,
   LimitEntityType,
   LimitType,
-  OrganizationLimitCleanupInterval,
   UpdateLimit,
 } from "@/types";
 import AgentTeamModel from "./agent-team";
@@ -36,7 +36,7 @@ type LimitsCleanupIntervalSqlLiteral =
 class LimitModel {
   // limitsCleanupIntervalSqlLiterals exists basically to compile-time check set of literals
   static readonly limitsCleanupIntervalSqlLiterals: Record<
-    Exclude<OrganizationLimitCleanupInterval, null>,
+    LimitCleanupInterval,
     LimitsCleanupIntervalSqlLiteral
   > = {
     "1h": "1 hour",
@@ -360,15 +360,7 @@ class LimitModel {
     try {
       logger.info({ options }, `[LimitsCleanup] Starting cleanup check`);
 
-      const organizationId =
-        options.entities?.organization ?? options.allForOrganizationId;
-      const limitsResetInterval =
-        await LimitModel.resolveLimitsCleanupIntervalSqlLiteral(organizationId);
-
-      const limitIdsToReset = await LimitModel.findLimitIdsToReset(
-        limitsResetInterval,
-        options,
-      );
+      const limitIdsToReset = await LimitModel.findLimitIdsToReset(options);
       await LimitModel.resetLimitsUsage(limitIdsToReset);
 
       if (limitIdsToReset.length > 0) {
@@ -388,52 +380,18 @@ class LimitModel {
     }
   }
 
-  static async resolveLimitsCleanupIntervalSqlLiteral(
-    organizationId?: string,
-  ): Promise<LimitsCleanupIntervalSqlLiteral> {
-    // Use default cleanup interval if not set
-    let cleanupInterval: LimitsCleanupIntervalSqlLiteral = "1 hour";
-
-    if (!organizationId) {
-      logger.warn(
-        `[LimitsCleanup] No organization ID provided: using default interval: ${cleanupInterval}`,
-      );
-      return cleanupInterval;
-    }
-
-    // Get the organization's cleanup interval
-    const [organization] = await db
-      .select()
-      .from(schema.organizationsTable)
-      .where(eq(schema.organizationsTable.id, organizationId));
-
-    if (!organization) {
-      logger.warn(
-        `[LimitsCleanup] Organization not found: ${organizationId}, using default interval: ${cleanupInterval}`,
-      );
-      return cleanupInterval;
-    }
-
-    if (!organization.limitCleanupInterval) {
-      logger.info(
-        `[LimitsCleanup] No cleanup interval set for organization: ${organizationId}, using default: ${cleanupInterval}`,
-      );
-      return cleanupInterval;
-    }
-
-    cleanupInterval =
-      LimitModel.limitsCleanupIntervalSqlLiterals[
-        organization.limitCleanupInterval
-      ];
-    logger.info(
-      `[LimitsCleanup] Using cleanup interval: ${cleanupInterval} for organization: ${organizationId}`,
-    );
-
-    return cleanupInterval;
+  static findLimitCleanupCutoffExpression() {
+    return sql`now() - CASE ${schema.limitsTable.cleanupInterval}
+      WHEN '1h' THEN interval '1 hour'
+      WHEN '12h' THEN interval '12 hours'
+      WHEN '24h' THEN interval '24 hours'
+      WHEN '1w' THEN interval '1 week'
+      WHEN '1m' THEN interval '1 month'
+      ELSE interval '1 hour'
+    END`;
   }
 
   static async findLimitIdsToReset(
-    limitsResetInterval: LimitsCleanupIntervalSqlLiteral,
     options: LimitsCleanupOptions,
   ): Promise<string[]> {
     const filterConditions: SQL[] = [];
@@ -497,7 +455,7 @@ class LimitModel {
       return [];
     }
 
-    const cutoffIntervalSqlExpr = sql`now() - interval ${sql.raw(`'${limitsResetInterval}'`)}`;
+    const cutoffIntervalSqlExpr = LimitModel.findLimitCleanupCutoffExpression();
 
     const limitsToReset = await db
       .select({ id: schema.limitsTable.id })

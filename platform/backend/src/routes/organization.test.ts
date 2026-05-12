@@ -1,6 +1,9 @@
+import { eq } from "drizzle-orm";
 import { vi } from "vitest";
 import type * as originalConfigModule from "@/config";
+import db, { schema } from "@/database";
 import * as embeddingClients from "@/knowledge-base/embedding-clients";
+import { LimitModel } from "@/models";
 import LlmProviderApiKeyModel from "@/models/llm-provider-api-key";
 import LlmProviderApiKeyModelLinkModel from "@/models/llm-provider-api-key-model";
 import ModelModel from "@/models/model";
@@ -435,6 +438,143 @@ describe("organization routes", () => {
         compressionScope: "organization",
         convertToolResultsToToon: false,
         limitCleanupInterval: "12h",
+      });
+    });
+
+    test("syncs default user limit to existing organization members", async ({
+      makeUser,
+      makeMember,
+    }) => {
+      const firstUser = await makeUser({ email: "first-user@test.com" });
+      const secondUser = await makeUser({ email: "second-user@test.com" });
+      await makeMember(firstUser.id, organizationId);
+      await makeMember(secondUser.id, organizationId);
+      await db
+        .delete(schema.limitsTable)
+        .where(eq(schema.limitsTable.entityType, "user"));
+
+      const response = await app.inject({
+        method: "PATCH",
+        url: "/api/organization/llm-settings",
+        payload: {
+          defaultUserLimitValue: 50,
+          defaultUserLimitCleanupInterval: "1w",
+        },
+      });
+
+      expect(response.statusCode).toBe(200);
+      expect(response.json()).toMatchObject({
+        defaultUserLimitValue: 50,
+        defaultUserLimitCleanupInterval: "1w",
+      });
+
+      const firstLimits = await LimitModel.findAll(
+        "user",
+        firstUser.id,
+        "token_cost",
+      );
+      const secondLimits = await LimitModel.findAll(
+        "user",
+        secondUser.id,
+        "token_cost",
+      );
+
+      expect(firstLimits).toHaveLength(1);
+      expect(secondLimits).toHaveLength(1);
+      expect(firstLimits[0]).toMatchObject({
+        limitValue: 50,
+        cleanupInterval: "1w",
+        managedByDefaultUserLimit: true,
+      });
+      expect(secondLimits[0]).toMatchObject({
+        limitValue: 50,
+        cleanupInterval: "1w",
+        managedByDefaultUserLimit: true,
+      });
+    });
+
+    test("clears managed default user limits when default is removed", async ({
+      makeUser,
+      makeMember,
+    }) => {
+      const user = await makeUser({ email: "clear-limit@test.com" });
+      await makeMember(user.id, organizationId);
+
+      await app.inject({
+        method: "PATCH",
+        url: "/api/organization/llm-settings",
+        payload: {
+          defaultUserLimitValue: 50,
+          defaultUserLimitCleanupInterval: "24h",
+        },
+      });
+
+      const response = await app.inject({
+        method: "PATCH",
+        url: "/api/organization/llm-settings",
+        payload: {
+          defaultUserLimitValue: null,
+        },
+      });
+
+      expect(response.statusCode).toBe(200);
+      expect(response.json().defaultUserLimitValue).toBeNull();
+
+      const limits = await LimitModel.findAll("user", user.id, "token_cost");
+      expect(limits).toHaveLength(0);
+    });
+
+    test("updates existing managed default user limits without resetting usage", async ({
+      makeUser,
+      makeMember,
+    }) => {
+      const user = await makeUser({ email: "preserve-usage@test.com" });
+      await makeMember(user.id, organizationId);
+      await db
+        .delete(schema.limitsTable)
+        .where(eq(schema.limitsTable.entityType, "user"));
+
+      await app.inject({
+        method: "PATCH",
+        url: "/api/organization/llm-settings",
+        payload: {
+          defaultUserLimitValue: 50,
+          defaultUserLimitCleanupInterval: "24h",
+        },
+      });
+
+      const [createdLimit] = await LimitModel.findAll(
+        "user",
+        user.id,
+        "token_cost",
+      );
+      await LimitModel.updateTokenLimitUsage("user", user.id, "gpt-4o", 10, 20);
+
+      const response = await app.inject({
+        method: "PATCH",
+        url: "/api/organization/llm-settings",
+        payload: {
+          defaultUserLimitValue: 75,
+          defaultUserLimitCleanupInterval: "12h",
+        },
+      });
+
+      expect(response.statusCode).toBe(200);
+
+      const limits = await LimitModel.findAll("user", user.id, "token_cost");
+      expect(limits).toHaveLength(1);
+      expect(limits[0]).toMatchObject({
+        id: createdLimit.id,
+        limitValue: 75,
+        cleanupInterval: "12h",
+        managedByDefaultUserLimit: true,
+      });
+
+      const usage = await LimitModel.getRawModelUsage(createdLimit.id);
+      expect(usage[0]).toMatchObject({
+        model: "gpt-4o",
+        currentUsageTokensIn: 10,
+        currentUsageTokensOut: 20,
       });
     });
   });
